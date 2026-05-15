@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>La Raza del Norte — Recortador Oficial</title>
+  <link rel="stylesheet" href="estilo.css" />
+</head>
+<body>
+  <main class="app">
+    <section class="shell" aria-label="La Raza del Norte Recortador Oficial">
+      <header class="hero">
+        <img class="brand-logo" src="logo.png" alt="La Raza del Norte" />
+        <div class="official-line">
+          <span></span>
+          <p>RECORTADOR OFICIAL</p>
+          <span></span>
+        </div>
+      </header>
+
+      <section class="clients" id="clientsGrid" aria-label="Clientes"></section>
+
+      <footer class="footer-actions">
+        <button class="btn btn-master" id="downloadEverything" type="button" disabled>Descargar todo</button>
+      </footer>
+    </section>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.0/lame.min.js"></script>
+  <script>
+    const MAX_SECONDS = 50;
+    const BITRATE = 128;
+    const CLIENTS = [1, 2];
+    let audioContext;
+
+    const state = CLIENTS.reduce((data, clientId) => {
+      data[clientId] = { 1: null, 2: null };
+      return data;
+    }, {});
+
+    const clientsGrid = document.getElementById('clientsGrid');
+    renderClients();
+    document.getElementById('downloadEverything').addEventListener('click', processEverything);
+
+    function renderClients() {
+      clientsGrid.innerHTML = CLIENTS.map(clientId => `
+        <article class="client-card" id="clientCard${clientId}">
+          <div class="card-head">
+            <span class="client-badge" aria-label="Cliente ${clientId}">${clientId}</span>
+            <small id="status${clientId}"></small>
+          </div>
+
+          <div class="fields">
+            <label>
+              <span>Número del cliente</span>
+              <input id="cliente${clientId}" type="text" placeholder="Número" autocomplete="off" />
+            </label>
+            <label>
+              <span>Nombre de canción</span>
+              <input id="cancion${clientId}" type="text" placeholder="Opcional" autocomplete="off" />
+            </label>
+          </div>
+
+          <div class="uploads">
+            ${[1, 2].map(songId => `
+              <div class="upload-row" aria-label="Audio ${songId}">
+                <label class="file-pill" for="song${clientId}${songId}">
+                  <input id="song${clientId}${songId}" type="file" accept=".mp3,.wav,.m4a,.aac,.ogg,audio/*" />
+                  <span>Seleccionar audio ${songId}</span>
+                  <b id="songName${clientId}${songId}"></b>
+                </label>
+                <button class="btn btn-download" id="downloadSong${clientId}${songId}" type="button" disabled>Descargar</button>
+              </div>
+            `).join('')}
+          </div>
+
+          <div class="card-actions">
+            <button class="btn btn-gold" id="downloadBoth${clientId}" type="button" disabled>Descargar las 2</button>
+            <button class="btn btn-clear" id="clearClient${clientId}" type="button">Limpiar</button>
+          </div>
+        </article>
+      `).join('');
+
+      CLIENTS.forEach(clientId => {
+        [1, 2].forEach(songId => {
+          setupFileInput(clientId, songId);
+          document.getElementById(`downloadSong${clientId}${songId}`).addEventListener('click', () => processSong(clientId, songId));
+        });
+
+        document.getElementById(`cliente${clientId}`).addEventListener('input', updateInterface);
+        document.getElementById(`cancion${clientId}`).addEventListener('input', updateInterface);
+        document.getElementById(`downloadBoth${clientId}`).addEventListener('click', () => processClientSongs(clientId));
+        document.getElementById(`clearClient${clientId}`).addEventListener('click', () => clearClient(clientId));
+      });
+
+      updateInterface();
+    }
+
+    function setupFileInput(clientId, songId) {
+      const input = document.getElementById(`song${clientId}${songId}`);
+      input.addEventListener('change', event => {
+        const file = event.target.files[0] || null;
+        state[clientId][songId] = file;
+        const label = document.getElementById(`songName${clientId}${songId}`);
+        label.textContent = file ? '✓ Archivo cargado' : '';
+        label.title = file ? file.name : '';
+        updateInterface();
+      });
+    }
+
+    function getSongData(clientId, songId) {
+      return {
+        clientName: cleanText(document.getElementById(`cliente${clientId}`).value),
+        songName: cleanText(document.getElementById(`cancion${clientId}`).value),
+        file: state[clientId][songId]
+      };
+    }
+
+    function isSongComplete(clientId, songId) {
+      const data = getSongData(clientId, songId);
+      return Boolean(data.clientName && data.file);
+    }
+
+    function hasAnyData(clientId) {
+      const clientName = cleanText(document.getElementById(`cliente${clientId}`).value);
+      return Boolean(clientName || cleanText(document.getElementById(`cancion${clientId}`).value) || state[clientId][1] || state[clientId][2]);
+    }
+
+    async function processSong(clientId, songId, options = {}) {
+      const { silent = false } = options;
+      const data = getSongData(clientId, songId);
+      const button = document.getElementById(`downloadSong${clientId}${songId}`);
+
+      if (!data.clientName || !data.file) {
+        if (!silent) showToast('Agrega nombre del cliente y audio. El nombre de canción es opcional.');
+        return false;
+      }
+      if (typeof lamejs === 'undefined') {
+        if (!silent) showToast('No cargó el convertidor MP3. Revisa internet e intenta otra vez.');
+        return false;
+      }
+
+      button.disabled = true;
+      button.textContent = 'Recortando...';
+      setStatus(clientId, 'Procesando');
+
+      try {
+        await unlockAudio();
+        const trimmedSong = await trimToMp3(data.file, MAX_SECONDS);
+        const safeSongName = data.songName || 'cancion';
+        downloadBlob(trimmedSong, `${data.clientName}_${safeSongName}_${songId}.mp3`);
+        setStatus(clientId, 'Listo');
+        if (!silent) showToast('Descarga lista.');
+        return true;
+      } catch (error) {
+        console.error(error);
+        setStatus(clientId, 'Error');
+        if (!silent) showToast('No se pudo procesar el audio.');
+        return false;
+      } finally {
+        button.textContent = 'Descargar';
+        updateInterface();
+      }
+    }
+
+    async function processClientSongs(clientId, options = {}) {
+      const { silent = false } = options;
+      const button = document.getElementById(`downloadBoth${clientId}`);
+
+      if (!hasAnyData(clientId)) return false;
+      if (!isSongComplete(clientId, 1) || !isSongComplete(clientId, 2)) {
+        if (!silent) showToast('Agrega cliente y los dos audios. La canción es opcional.');
+        return false;
+      }
+
+      button.disabled = true;
+      button.textContent = 'Recortando...';
+
+      try {
+        await processSong(clientId, 1, { silent: true });
+        await sleep(450);
+        await processSong(clientId, 2, { silent: true });
+        if (!silent) showToast('Se descargaron ambas.');
+        return true;
+      } finally {
+        button.textContent = 'Descargar las 2';
+        updateInterface();
+      }
+    }
+
+    async function processEverything() {
+      const button = document.getElementById('downloadEverything');
+      const allComplete = CLIENTS.every(clientId => isSongComplete(clientId, 1) && isSongComplete(clientId, 2));
+      if (!allComplete) return showToast('Completa los dos clientes con sus dos audios.');
+
+      button.disabled = true;
+      button.textContent = 'Recortando...';
+
+      try {
+        for (const clientId of CLIENTS) {
+          await processClientSongs(clientId, { silent: true });
+          await sleep(650);
+        }
+        showToast('Todo se descargó.');
+      } finally {
+        button.textContent = 'Descargar todo';
+        updateInterface();
+      }
+    }
+
+    function getAudioContext() {
+      if (!audioContext) audioContext = new (window.AudioContext || window.webkitAudioContext)();
+      return audioContext;
+    }
+
+    async function unlockAudio() {
+      const ctx = getAudioContext();
+      if (ctx.state === 'suspended') await ctx.resume();
+    }
+
+    async function trimToMp3(file, maxSeconds) {
+      const ctx = getAudioContext();
+      const arrayBuffer = await file.arrayBuffer();
+      const audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
+      const sampleRate = audioBuffer.sampleRate;
+      const channels = Math.min(audioBuffer.numberOfChannels, 2);
+      const frameCount = Math.floor(sampleRate * Math.min(maxSeconds, audioBuffer.duration));
+      const trimmed = ctx.createBuffer(channels, frameCount, sampleRate);
+
+      for (let channel = 0; channel < channels; channel++) {
+        trimmed.copyToChannel(audioBuffer.getChannelData(channel).subarray(0, frameCount), channel);
+      }
+
+      return encodeMp3(trimmed);
+    }
+
+    function encodeMp3(buffer) {
+      const channels = buffer.numberOfChannels;
+      const sampleRate = buffer.sampleRate;
+      const encoder = new lamejs.Mp3Encoder(channels, sampleRate, BITRATE);
+      const blockSize = 1152;
+      const mp3Data = [];
+      const left = buffer.getChannelData(0);
+      const right = channels > 1 ? buffer.getChannelData(1) : null;
+
+      for (let i = 0; i < left.length; i += blockSize) {
+        const left16 = floatTo16BitPCM(left.subarray(i, i + blockSize));
+        const mp3Buffer = channels > 1
+          ? encoder.encodeBuffer(left16, floatTo16BitPCM(right.subarray(i, i + blockSize)))
+          : encoder.encodeBuffer(left16);
+        if (mp3Buffer.length) mp3Data.push(mp3Buffer);
+      }
+
+      const finalBuffer = encoder.flush();
+      if (finalBuffer.length) mp3Data.push(finalBuffer);
+      return new Blob(mp3Data, { type: 'audio/mpeg' });
+    }
+
+    function floatTo16BitPCM(input) {
+      const output = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) {
+        const value = Math.max(-1, Math.min(1, input[i]));
+        output[i] = value < 0 ? value * 32768 : value * 32767;
+      }
+      return output;
+    }
+
+    function downloadBlob(blob, fileName) {
+      const link = document.createElement('a');
+      const url = URL.createObjectURL(blob);
+      link.href = url;
+      link.download = fileName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    function clearClient(clientId) {
+      document.getElementById(`cliente${clientId}`).value = '';
+      document.getElementById(`cancion${clientId}`).value = '';
+      [1, 2].forEach(songId => {
+        document.getElementById(`song${clientId}${songId}`).value = '';
+        const label = document.getElementById(`songName${clientId}${songId}`);
+        label.textContent = '';
+        label.title = '';
+        state[clientId][songId] = null;
+      });
+      setStatus(clientId, '');
+      updateInterface();
+    }
+
+    function cleanText(value) {
+      return String(value || '')
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-zA-Z0-9_-]+/g, '-')
+        .replace(/-+/g, '-')
+        .replace(/^-|-$/g, '');
+    }
+
+    function setStatus(id, text) {
+      document.getElementById(`status${id}`).textContent = text;
+    }
+
+    function updateInterface() {
+      CLIENTS.forEach(clientId => {
+        const loadedCount = [1, 2].filter(songId => Boolean(state[clientId][songId])).length;
+        setStatus(clientId, loadedCount ? `✓ ${loadedCount}/2 audios` : '');
+
+        [1, 2].forEach(songId => {
+          const button = document.getElementById(`downloadSong${clientId}${songId}`);
+          if (button) button.disabled = !isSongComplete(clientId, songId);
+        });
+
+        const bothButton = document.getElementById(`downloadBoth${clientId}`);
+        if (bothButton) bothButton.disabled = !(isSongComplete(clientId, 1) && isSongComplete(clientId, 2));
+      });
+
+      const everythingButton = document.getElementById('downloadEverything');
+      if (everythingButton) {
+        everythingButton.disabled = !CLIENTS.every(clientId => isSongComplete(clientId, 1) && isSongComplete(clientId, 2));
+      }
+    }
+
+    function sleep(ms) {
+      return new Promise(resolve => setTimeout(resolve, ms));
+    }
+
+    function showToast(message) {
+      const toast = document.getElementById('toast');
+      toast.textContent = message;
+      toast.classList.add('show');
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(() => toast.classList.remove('show'), 2600);
+    }
+  </script>
+</body>
+</html>
